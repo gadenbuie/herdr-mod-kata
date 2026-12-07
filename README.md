@@ -3,9 +3,9 @@
 A [Herdr](https://herdr.dev) panel (`herdr-app`; written against 0.1.12) that
 shows the space's [kata](https://katatracker.com) issues as a read-only tree:
 the open work of the project you are in, which task belongs under which, with a
-status filter, a branch filter that follows the checkout, a search over ids,
-titles and bodies (a sentence-like query also asks kata's semantic search), and
-a detail view per issue. With the
+project picker, a status filter, a branch filter that follows the checkout, a
+search over ids, titles and bodies (a sentence-like query also asks kata's
+semantic search), and a detail view per issue. With the
 [tab-host](https://github.com/gadenbuie/herdr-mod-tab-host) mod it also gets a
 **Kata** button beside Files and Changes, which opens it as a tab in the side
 panel.
@@ -42,10 +42,22 @@ manifest is the whole contract.
 | `title` | The name Herdr lists the mod under. |
 | `tab.title` | The button's label. |
 | `tab.icon` | The button's glyph; `*.svg` draws tinted with the text color. |
-| `tab.state` | The `shared()` key (`kata.state`) the panel keeps what the space was left showing in: the status and branch filters, the open issue and the trail behind it, the folded rows, and whether the events view was showing. tab-host holds one value of it per space, so switching spaces hands the arriving one its own back — the Kata tab picks up where that space left off, and a space never visited starts fresh. Written only from the panel's own doings (clicks, picks); the search field and the open branch chooser are this minute's doings and stay out of it. |
+| `tab.state` | The `shared()` key (`kata.state`) the panel keeps what the space was left showing in: the status and branch filters, the project picked in the header, the open issue and the trail behind it, the folded rows, and whether the events view was showing. tab-host holds one value of it per space, so switching spaces hands the arriving one its own back — the Kata tab picks up where that space left off, and a space never visited starts fresh. Written only from the panel's own doings (clicks, picks); the search field and the open branch chooser are this minute's doings and stay out of it. |
 | `tab.show` | A shell string, run as `sh -c` in the shown space's folder on that space's machine; exit 0 draws the button. Only spaces whose machine has `kata` get a Kata tab, rather than one that could only say so. |
 
 ## What it shows
+
+- **The project chip**: the header names the project the panel is showing,
+  and the chip is also a menu. It lists "The folder's project" — whatever the
+  `.kata.toml` or the repo's name makes it, which is what the panel shows with
+  nothing picked — then every active project in `kata projects list`. A pick
+  is kept in the space's state (`tab.state`, so it comes back with the
+  space) and passed as `--project` to every read — the list, the search, the
+  events, the graph — until "The folder's project" puts it back.
+  A folder with no project says `No project` on the chip, one pick away from
+  showing one.
+
+![The project chip, open](assets/panel-project.png)
 
 - **The tree**, refreshed every 15 s (`kata tui`'s own pace) and on the ↻
   button: open before closed, then priority, then what moved last, with ready

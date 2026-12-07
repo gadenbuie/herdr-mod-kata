@@ -33,10 +33,12 @@
 //   2. a project named after the folder's git repo (its `origin` remote), which
 //      is the name a kata binding usually gets;
 //   3. nothing: a space with no kata project says so, and says what to run.
+// The project chip in the header overrides all three: a project picked there
+// is kept for the space until "The folder's project" puts it back.
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView, Popover } from "gpui-base";
-import { spaces, focused, panes, exec, theme, readTextFile, appHome, shared, setShared, props, openOverlay, closeOverlay } from "herdr";
+import { spaces, focused, panes, exec, theme, readTextFile, appHome, shared, setShared, props, openOverlay, closeOverlay, settings } from "herdr";
 
 const ICONS = "mods/kata";
 // The status filter's buttons, in the order they draw: what is left to do first.
@@ -121,6 +123,11 @@ function placeOf(space) {
 }
 
 const activeSpace = () => spaces().find((s) => s.active) ?? null;
+
+// Two places are the same place when the folder, the machine and the project
+// picked for the space all agree. The branch is a filter, not a place (see
+// refresh), so it stays out.
+const samePlace = (a, b) => a?.folder === b?.folder && a?.on === b?.on && a?.project === b?.project;
 
 // The project a `.kata.toml` names, walking up from `folder`. The file is a few
 // lines of TOML (`[project]` with `name = "…"`), so it is read as text rather
@@ -998,8 +1005,14 @@ export default class Kata extends View {
     // arriving from the value this copy put there. Nothing yet: the first
     // render takes in whatever this space had saved.
     this.saved = undefined;
-    this.origin = null;      // { folder, on }: the place this panel reads
+    this.origin = null;      // { folder, on, project }: the place this panel reads
     this.resolved = null;    // { name, bound } | { missing, repo }: once per place
+    // The project picked with the header's chip, kept for the space: null
+    // follows the folder. The daemon's project names are read when the chip's
+    // menu opens, once per place: { names, error }, names null while reading.
+    this.project = null;
+    this.projects = null;
+    this.projectOpen = false;
     this.issues = [];        // the last good read, kept while a new one runs
     // The parents the read did not carry, by uid: a small cache asked for with
     // `kata show` (`gather`), dropped again when nothing points at it (`prune`),
@@ -1115,13 +1128,15 @@ export default class Kata extends View {
       // guards itself against running twice.
       if (this.eventsOpen && !this.eventsReady) this.pollEvents(cx);
       const at = this.place();
-      if (at.folder !== this.origin?.folder || at.on !== this.origin?.on
-        || at.branch !== this.origin?.branch) this.refresh(cx);
+      if (!samePlace(at, this.origin) || at.branch !== this.origin?.branch) this.refresh(cx);
     });
   }
 
+  // The space's place, and the project picked for it: picking another
+  // project is a move like any other, so the old one's rows, stream and late
+  // answers go with it.
   place() {
-    return placeOf(activeSpace());
+    return { ...placeOf(activeSpace()), project: this.project };
   }
 
   // ---- the state that sticks to the space ----
@@ -1129,9 +1144,10 @@ export default class Kata extends View {
   // The state the space keeps, as the shared key holds it: which status is
   // showing, the branch picks (the person's own per checkout — `undefined` for
   // every branch and `null` for none, spelled out because JSON has no
-  // undefined), the issue the detail view shows, the trail behind it, and the
-  // folded rows. The search and the open branch chooser stay out: a field
-  // mid-word and a menu mid-look are this minute's doings, not the space's.
+  // undefined), the issue the detail view shows, the trail behind it, the
+  // folded rows, and the project picked for the space. The search and the open
+  // branch chooser stay out: a field mid-word and a menu mid-look are this
+  // minute's doings, not the space's.
   snapshot() {
     return JSON.stringify({
       status: this.status,
@@ -1141,12 +1157,14 @@ export default class Kata extends View {
       })),
       selected: this.selected,
       trail: this.trail,
+      project: this.project,
       events: this.eventsOpen,
-      // Where the stream's read stopped, and in which folder: the seed a
-      // fresh panel starts its first look from. The events themselves do not
+      // Where the stream's read stopped, in which folder and project: the seed
+      // a fresh panel starts its first look from. The events themselves do not
       // travel — a window is one cheap read, history is not state.
       eventsCursor: this.eventsCursor,
       eventsFolder: this.origin?.folder ?? null,
+      eventsProject: this.origin?.project ?? null,
       collapsed: [...this.collapsed],
     });
   }
@@ -1169,6 +1187,7 @@ export default class Kata extends View {
     this.trail = [];
     this.eventsOpen = false;
     this.collapsed = new Set();
+    this.project = null;
   }
 
   // Read the key, and when it holds something this copy did not write or take
@@ -1196,13 +1215,16 @@ export default class Kata extends View {
       }
       if (typeof s.selected === "string" || s.selected === null) this.selected = s.selected;
       if (Array.isArray(s.trail)) this.trail = s.trail.filter((u) => typeof u === "string");
+      // A state saved before the chip existed has no project: the folder's.
+      this.project = typeof s.project === "string" && s.project ? s.project : null;
       if (typeof s.events === "boolean") this.eventsOpen = s.events;
       if (typeof s.eventsCursor === "number" && s.eventsCursor > 0
         && typeof s.eventsFolder === "string" && s.eventsFolder
         && s.eventsFolder === this.origin?.folder
+        && (s.eventsProject ?? null) === (this.origin?.project ?? null)
         && this.eventsCursor == null && this.events.length === 0 && this.eventsSeed == null) {
-        // Where the last look stopped, in this same folder: the seed the
-        // first look starts from. Not trusted as the end — the stream may
+        // Where the last look stopped, in this same folder and project: the
+        // seed the first look starts from. Not trusted as the end — the stream may
         // have moved since — and kata's `reset_required` catches a cursor
         // that cannot be trusted at all.
         this.eventsSeed = s.eventsCursor;
@@ -1224,10 +1246,10 @@ export default class Kata extends View {
     }
   }
 
-  // Another space, another checkout or another folder is another place: the
-  // rows, the folds and the open issue belong to the old one and go with it —
-  // though the folds, the open issue, the trail and the filters come back out
-  // of the shared key (see sync), which tab-host keeps per space, so what the
+  // Another space, another checkout, another folder or another picked project
+  // is another place: the rows, the folds and the open issue belong to the old
+  // one and go with it — though the folds, the open issue, the trail and the
+  // filters come back out of the shared key (see sync), which tab-host keeps per space, so what the
   // arriving space was left showing is what it shows again. The branch
   // *default* is not state of the mod's — it follows the checkout (see
   // automatic) — so a checkout is a filter change, not a read: nothing asked
@@ -1237,7 +1259,7 @@ export default class Kata extends View {
   // click rather than on every read.
   refresh(cx, fresh = false) {
     const at = this.place();
-    const moved = at.folder !== this.origin?.folder || at.on !== this.origin?.on;
+    const moved = !samePlace(at, this.origin);
     const branched = at.branch !== this.origin?.branch;
     this.origin = at;
     if (moved || fresh) {
@@ -1246,6 +1268,10 @@ export default class Kata extends View {
       this.folder = at.folder;
       this.issues = [];
       this.branchOpen = false;
+      // Another place may be another machine's daemon, and ↻ is how a project
+      // made since gets into the menu.
+      this.projects = null;
+      this.projectOpen = false;
       // Another project's list is another search: the field closes and the query
       // goes with it. A re-read of the same place (↻, the 15 s timer) keeps
       // them, because the person is still looking for the same thing.
@@ -1331,7 +1357,9 @@ export default class Kata extends View {
       let project = this.resolved;
       if (!project) {
         const [r, trunk] = await Promise.all([
-          resolveProject(origin.folder, origin.on),
+          // A picked project is passed by name, the way a guessed one is.
+          origin.project ? Promise.resolve({ name: origin.project, bound: false })
+            : resolveProject(origin.folder, origin.on),
           trunkBranch(origin.folder, origin.on),
         ]);
         if (gen !== this.gen) return;
@@ -1922,7 +1950,7 @@ export default class Kata extends View {
     if (!origin?.folder || !this.resolved || this.resolved.missing) return;
     if (this.eventsBusy) return;
     const project = this.resolved.bound ? null : this.resolved.name;
-    const moved = () => origin.folder !== this.origin?.folder || origin.on !== this.origin?.on;
+    const moved = () => !samePlace(origin, this.origin);
     this.eventsBusy = true;
     cx.spawn(async (cx) => {
       try {
@@ -2017,7 +2045,7 @@ export default class Kata extends View {
         let step = EVENTS;
         for (let hop = 0; hop < 12 && got.length < EVENTS && at > 0; hop++) {
           const out = await readEvents(origin.folder, origin.on, Math.max(0, at - step), EVENTS, project);
-          if (origin.folder !== this.origin?.folder || origin.on !== this.origin?.on) return;
+          if (!samePlace(origin, this.origin)) return;
           if (out.error) {
             this.eventsError = out.error;
             break;
@@ -2059,7 +2087,7 @@ export default class Kata extends View {
     const scope = this.resolved?.bound ? null : this.resolved?.name;
     cx.spawn(async (cx) => {
       const i = await showIssue(origin.folder, origin.on, uid, scope);
-      if (origin.folder !== this.origin?.folder || origin.on !== this.origin?.on) return;
+      if (!samePlace(origin, this.origin)) return;
       if (!i) return;
       if (!this.by(i.uid)) this.ancestors.set(i.uid, i);
       this.open(uid, cx);
@@ -2337,7 +2365,7 @@ export default class Kata extends View {
       const out = await readComments(origin.folder, origin.on, uid, scope);
       this.asking.delete(uid);
       // Another place is another project's threads.
-      if (origin.folder !== this.origin?.folder || origin.on !== this.origin?.on) return;
+      if (!samePlace(origin, this.origin)) return;
       this.details.set(uid, out);
       cx.notify();
     });
@@ -2697,7 +2725,17 @@ export default class Kata extends View {
   head(cx) {
     const t = theme();
     const name = this.resolved?.name ?? null;
-    const guessed = this.resolved && this.resolved.bound === false;
+    // A menu opened in another space closes here.
+    if (this.projectOpen && activeSpace()?.id !== this.projectSpace) this.projectOpen = false;
+    const picked = Boolean(this.project);
+    const guessed = this.resolved && this.resolved.bound === false && !picked;
+    // The chip is drawn once the place is resolved, a project or not: a space
+    // with none is one pick away from showing one.
+    const chip = name ?? (this.resolved?.missing ? "No project" : null);
+    const tip = picked ? `Picked for this space: ${name} — the folder's own project is one click away`
+      : guessed ? `No kata binding here: the git repo's name, ${name} — pick another project here`
+        : name ? "The bound kata project — pick another project here"
+          : "No kata project here — pick one to show";
     // Search and folding are the list's, so they are drawn where there is a list
     // to draw: not over a note, not behind an open issue (which takes the panel),
     // and no folding while a search has flattened the tree into results.
@@ -2706,10 +2744,25 @@ export default class Kata extends View {
     return h_flex().id("kata-head").h(42).flex_none().px(14).gap(8).items_center()
       .border_b(1).border_color(t.border)
       .child(div().font_semibold().child("Kata"))
-      .when(Boolean(name), (el) => el
-        .child(div().px(6).rounded(99).bg(t.raised).text_color(guessed ? t.dim : t.muted)
-          .text_size(10.5).max_w(170).truncate().tooltip(guessed ? `No kata binding here: the git repo's name, ${name}` : "The bound kata project")
-          .child(name)))
+      // A Popover can't shrink: a measured room caps the chip in a narrow panel.
+      .when(Boolean(chip), (el) => el.child(h_flex().id("kata-project-room").w(170).min_w(64).flex_shrink(1)
+        .on_size_change((size, cx) => {
+          const w = size.width / (Number(settings()?.zoom) || 1);
+          if (Math.abs(w - (this.chipRoom ?? 170)) > 0.5) { this.chipRoom = w; cx.notify(); }
+        })
+        .child(Popover.new("kata-project")
+          .trigger(h_flex().h(18).flex_none().max_w(Math.min(170, this.chipRoom ?? 170)).pl(6).pr(5).gap(3).rounded(99).items_center()
+            .cursor_pointer()
+            .when(this.projectOpen, (el) => el.bg(t.selected))
+            .when(!this.projectOpen, (el) => el.bg(t.raised).hover((s) => s.bg(t.hover)))
+            .tooltip(tip)
+            .child(div().min_w(0).truncate().text_size(10.5)
+              .text_color(picked ? t.foreground : guessed || !name ? t.dim : t.muted).child(chip))
+            .child(svg(`${ICONS}/chevron-down.svg`).size(9).flex_none().text_color(t.dim)))
+          .open(this.projectOpen)
+          .on_open_change((open, cx) => this.openProjects(open, cx))
+          .anchor("top_left")
+          .when(this.projectOpen, (el) => el.content(this.projectMenu(cx))))))
       .child(div().flex_1())
 
       // The conditional controls, drawn by how long each lives: wherever the
@@ -2805,6 +2858,66 @@ export default class Kata extends View {
         .when(this.branchOpen, (el) => el.content(this.branchMenu(cx))));
   }
 
+  // The project chip, open or put away. Opening it reads the daemon's
+  // projects once per place (`refresh` forgets them, so ↻ finds a project made
+  // since), on the space's machine; an answer that comes back after the place
+  // moved is dropped with the request it answers.
+  openProjects(open, cx) {
+    if (open && !samePlace(this.place(), this.origin)) this.refresh(cx);
+    this.projectOpen = open;
+    if (open) this.projectSpace = activeSpace()?.id;
+    cx.notify();
+    if (!open || this.projects) return;
+    const asked = this.projects = { names: null, error: null };
+    const origin = this.origin;
+    cx.spawn(async (cx) => {
+      let names = [];
+      let error = null;
+      try {
+        const r = await exec("kata", ["projects", "list", "--json"], { cwd: origin?.folder || undefined, on: origin?.on });
+        if (r.code !== 0) error = refusal(r);
+        else names = (JSON.parse(r.stdout)?.projects ?? []).filter((p) => p.active !== false).map((p) => p.name).sort();
+      } catch {
+        error = "kata is not installed here, or it cannot start";
+      }
+      if (this.projects !== asked) return;
+      this.projects = { names, error };
+      cx.notify();
+    });
+  }
+
+  // The project menu: the folder's own project first — whatever its
+  // `.kata.toml` or its repo's name makes it, which is what the panel shows
+  // with nothing picked — then every active project the daemon knows, by name.
+  // A pick is the space's, kept in its state like the filters.
+  projectMenu(cx) {
+    const t = theme();
+    const p = this.projects;
+    const note = (text) => div().px(12).py(5).text_size(11).text_color(t.dim).child(text);
+    return this.menuShell("kata-projects", 220)
+      .child(this.menuRow("kata-p-folder", "The folder's project", null, this.project === null,
+        (cx) => this.pickProject(null, cx)))
+      .child(div().h(1).mx(8).my(4).flex_none().bg(t.border))
+      .when(!p?.names, (el) => el.child(note("Reading projects…")))
+      .when(Boolean(p?.error), (el) => el.child(note(p.error)))
+      .when(p?.names?.length === 0 && !p?.error, (el) => el.child(note("kata lists no projects")))
+      .children((p?.names ?? []).map((name, i) =>
+        this.menuRow(`kata-p-${i}`, name, null, this.project === name, (cx) => this.pickProject(name, cx))));
+  }
+
+  // Another project is another place: the open issue and its trail belong to
+  // the old one, and `refresh` sees the move and reads the new one.
+  pickProject(name, cx) {
+    this.projectOpen = false;
+    if (activeSpace()?.id !== this.projectSpace || !samePlace(this.place(), this.origin)) return this.refresh(cx);
+    if (name === this.project) return cx.notify();
+    this.project = name;
+    this.selected = null;
+    this.trail = [];
+    this.save();
+    this.refresh(cx);
+  }
+
   // The branch filter, open: every branch the current status carries, with how
   // many tasks are on it. A dropdown anchored to its button, the way the
   // events filters open — the tree stays where it is under the menu, and the
@@ -2836,8 +2949,9 @@ export default class Kata extends View {
 
   // One counted row of a filter's dropdown menu: the label in `muted`, the
   // picked one in `foreground` on `selected`, the count in `dim` at the right.
-  // The row the branch menu and the events menus share, so the two filters'
-  // menus cannot drift apart.
+  // The row the branch menu, the events menus and the project menu share, so
+  // the menus cannot drift apart. The project menu has no counts: a null count
+  // draws none.
   menuRow(id, label, count, active, pick) {
     const t = theme();
     return h_flex().id(id).h(26).flex_none().mx(4).px(8).gap(8)
@@ -2847,7 +2961,7 @@ export default class Kata extends View {
       .on_click((_e, cx) => pick(cx))
       .child(div().flex_1().min_w(0).truncate().text_size(12)
         .text_color(active ? t.foreground : t.muted).child(label))
-      .child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(count)));
+      .when(count != null, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(String(count))));
   }
 
   // The field, under the filters: a magnifier that answers to the keyboard, the

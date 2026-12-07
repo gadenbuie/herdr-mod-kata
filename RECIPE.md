@@ -37,10 +37,19 @@ Kata  [field-guide]                       🔍 ⤢ ↻
 **Header**, 42 px, 14 px side padding, a 1 px bottom border:
 
 - "Kata", 13 px semibold, then the project's name on a `raised` chip (10.5 px,
-  fully rounded, 6 px side padding, at most 170 px, ellipsis). `muted` when
-  kata itself would find the project; `dim` when the name was guessed from
-  the repo, with a tooltip that says which: `The bound kata project`, or
-  `No kata binding here: the git repo's name, <name>`.
+  fully rounded, 6 px left and 5 px right padding, at most 170 px, ellipsis,
+  a 9 px chevron in `dim`). `muted` when kata itself would find the project;
+  `dim` when the name was guessed from the repo; `foreground` when it was
+  picked; `No project` in `dim` when there is none. The tooltip says which,
+  and that the chip is a menu: `The bound kata project — pick another project
+  here`, `No kata binding here: the git repo's name, <name> — pick another
+  project here`, `Picked for this space: <name> — the folder's own project is
+  one click away`. The chip is a Popover trigger (`selected` while open,
+  `hover` otherwise) anchored top-left; its menu is the filters' card, 220 px
+  wide: "The folder's project" first, a 1 px `border` rule, then the active
+  projects of `kata projects list --json` by name, in `menuRow`s without a
+  count. The list is read when the menu first opens on a place (a note,
+  `Reading projects…`, until it lands) and forgotten on a move and on ↻.
 - Icon buttons at the right, 24 px each with a 14 px glyph in `muted`,
   `foreground` on `hover`, each with a tooltip — but only the ones with work
   to do, and drawn so that no button ever moves. A button's place is set by
@@ -516,7 +525,11 @@ pressed.
 
 ### Which project it shows
 
-The space's, resolved in three steps, and the panel shows which one it landed
+A project picked with the header's chip, when there is one: it is part of the
+space's state (`project` in `kata.state`), part of the place (so a pick is a
+move: the rows, the stream, the search and late answers of the old project
+go), and passed by name with `--project`, the way a guessed one is. Otherwise
+the space's, resolved in three steps, and the panel shows which one it landed
 on:
 
 1. **The `.kata.toml` binding at or above the folder the space's focused pane
@@ -791,6 +804,12 @@ one closed task, tasks on two branches):
   empties the field and keeps it, the magnifier closes it, and the tree comes
   back with its folds; a row still opens its issue, with `‹` returning to the
   results.
+- **The project chip.** It opens a menu of "The folder's project" and every
+  active project; picking another project re-reads the tree, the search and
+  the events for it (the chip turns `foreground`), a folder with no project
+  says `No project` and shows a picked one all the same, and "The folder's
+  project" puts the binding back. The pick is in `kata.state` beside the
+  filters.
 - **The edges.** A folder with no kata project shows the placeholder naming
   the folder and `kata init --project <repo>`; a space on a machine without
   `kata` says "Kata cannot be read here" with kata's own message, not another
